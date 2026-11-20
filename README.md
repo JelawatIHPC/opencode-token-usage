@@ -60,7 +60,7 @@ opencode plugin remove opencode-token-usage
 侧边栏显示当前周期：
 
 - 标题行：`Monthly tokens 2026-11` 之类的周期名
-- 指标：`total / input / output / cached / spent`
+- 指标：`total / input / output / cached / spent / cache rate`
 - `Top models`：模型名 + 供应商标签 + token 数 + 花费
 
 点击周期标题循环切换 `monthly → weekly → daily → collapsed → yearly`，`collapsed` 只保留标题行。周期选择保存在 TUI 的插件存储里，跨重启有效。
@@ -91,6 +91,7 @@ opencode plugin remove opencode-token-usage
 | `output` | `tokens.output + tokens.reasoning` |
 | `cached` | `tokens.cache.read + tokens.cache.write` |
 | `spent` | 会话累计花费 |
+| `cache rate` | `cached / (input + cached)`，即缓存命中占全部 prompt token 的比例 |
 
 模型按 `model.id` 合并，切换供应商不会裂成两行；同一模型由多个供应商提供时，标签显示 token 最多的供应商并附 `+N`。桌面面板取全局统计，不按当前会话过滤。
 

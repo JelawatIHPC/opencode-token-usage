@@ -49,6 +49,20 @@ export function formatMoney(value: number): string {
   return `$${Math.max(0, value).toFixed(2)}`
 }
 
+/** 百分比，保留一位小数；分母缺失时给「—」，避免把「没有数据」显示成 0% */
+export function formatPercent(ratio: number): string {
+  if (!Number.isFinite(ratio)) return "—"
+  const percent = Math.max(0, Math.min(1, ratio)) * 100
+  const text = percent.toFixed(1)
+  return `${text.endsWith(".0") ? text.slice(0, -2) : text}%`
+}
+
+/** 缓存命中率：缓存 token 占全部 prompt token（未缓存 input + 缓存）的比例 */
+export function cacheRate(totals: MonthlyTotals): number {
+  const prompt = totals.input + totals.cached
+  return prompt > 0 ? totals.cached / prompt : Number.NaN
+}
+
 /** B/M/K 十进制单位，降序。token 量用。 */
 const COMPACT_UNITS: ReadonlyArray<readonly [number, string]> = [
   [1e9, "B"],
@@ -252,7 +266,7 @@ export function colorForModel(modelID: string, l = MODEL_NAME_L): string {
   return `#${toHex((r + m) * 255)}${toHex((g + m) * 255)}${toHex((b + m) * 255)}`
 }
 
-/** 数字在前（与默认 Context 块一致），total 置顶。 */
+/** 数字在前（与默认 Context 块一致），total 置顶；缓存率占最后一格，补齐 2 列网格。 */
 export function metricLines(totals: MonthlyTotals): Array<{ value: string; label: string }> {
   const total = totals.input + totals.output + totals.cached
   return [
@@ -261,6 +275,7 @@ export function metricLines(totals: MonthlyTotals): Array<{ value: string; label
     { value: formatInt(totals.output), label: "output" },
     { value: formatInt(totals.cached), label: "cached" },
     { value: formatMoney(totals.cost), label: "spent" },
+    { value: formatPercent(cacheRate(totals)), label: "cache rate" },
   ]
 }
 
