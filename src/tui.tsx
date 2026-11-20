@@ -91,6 +91,20 @@ const SCAN_SQL = `SELECT
           WHERE type='assistant' AND time_created >= ?`
 
 /**
+ * 用户消息的字符量。user 行没有 `tokens`，只有 `text`，所以「用户输入了多少」
+ * 只能按字符算（`length()` 在 SQLite 里按码点计数，一个汉字算 1）。
+ *
+ * 单独一条 SQL 而不是并进 SCAN_SQL：那条查询按 assistant 建模（tokens/model/
+ * cost 全是为它准备的），把 user 行混进去会让每条分支都要先判类型。
+ */
+const USER_SQL = `SELECT
+            json_extract(data,'$.time.created') AS tc,
+            IFNULL(length(json_extract(data,'$.text')),0) AS n,
+            time_created AS inserted
+          FROM session_message
+          WHERE type='user' AND time_created >= ?`
+
+/**
  * bun:sqlite 的 Statement.all() 返回的是**行对象**（键 = 列别名），不是数组：
  *   stmt.all("baz") // => [{ bar: "baz" }]
  * 所以下面全部按列名取值。写成元组解构会拿到一串 undefined，
@@ -108,6 +122,9 @@ type ScanRow = {
   cost: number
   inserted: number
 }
+
+/** `USER_SQL` 的行：消息逻辑创建时间 + 正文字符数 + 落库时间 */
+type UserRow = { tc: number; n: number; inserted: number }
 
 /** 去重后的一个分组。token 分量必须逐项留着，reindex 要靠它们还原 4 个口径。 */
 type Group = {
@@ -150,6 +167,8 @@ type DayTotals = {
   output: number
   cached: number
   cost: number
+  /** 用户消息正文字符数。独立口径，不进 total。 */
+  typedChars: number
   models: Map<string, ModelBucket>
 }
 
@@ -161,6 +180,16 @@ const knownSessions = new Set<string>()
 /** 由 setup() 注入，把 retired / knownSessions 写回 storage */
 let persistRetired: (() => void) | undefined
 let byDay = new Map<string, DayTotals>()
+/**
+ * 用户字符的增量状态。
+ *
+ * `typedSeen` 是已计入的指纹（`tc|chars`），用来挡掉 fork 副本重复累加；
+ * `typedByDay` 是按天的字符总量。两份都不落地保存：用户字符是附加指标，
+ * 不承担「删除后仍要保留花费」的账 —— 会话被删时字符数跟着减少是正确语义，
+ * 那些字还在，但不再是本面板统计的对象。
+ */
+const typedSeen = new Set<string>()
+let typedByDay = new Map<string, number>()
 /** 已消费到的最大 time_created，只增不减 */
 let watermark = 0
 /** 上次扫描的失败原因。非空时面板显示错误，而不是假装没有用量。 */
@@ -242,7 +271,7 @@ function ingest(row: ScanRow): Group | null {
 function accumulate(group: Group): void {
   let day = byDay.get(group.day)
   if (!day) {
-    day = { input: 0, output: 0, cached: 0, cost: 0, models: new Map() }
+    day = { input: 0, output: 0, cached: 0, cost: 0, typedChars: 0, models: new Map() }
     byDay.set(group.day, day)
   }
   day.input += group.i
@@ -271,6 +300,52 @@ function reindex(): void {
   for (const [fp, group] of retired) {
     if (!groups.has(fp)) accumulate(group)
   }
+  // 字符数只来自 typedByDay：会话被删时那些字也跟着消失，这是有意的语义。
+  for (const [day, chars] of typedByDay) accumulateChars(day, chars)
+}
+
+/** 把一个用户消息的字符数累加进按天索引。 */
+function accumulateChars(day: string, chars: number): void {
+  let totals = byDay.get(day)
+  if (!totals) {
+    totals = { input: 0, output: 0, cached: 0, cost: 0, typedChars: 0, models: new Map() }
+    byDay.set(day, totals)
+  }
+  totals.typedChars += chars
+}
+
+/**
+ * 扫 `user` 行，把新出现的字符记进增量状态，返回新计入的部分与最大 `time_created`。
+ *
+ * 去重键是 `tc|chars`：fork 会复制 `time.created` 与正文完全相同的副本，
+ * 只按时间分组会把同一段文字算两次。正文长度也进键，是因为同一毫秒内出现
+ * 两条不同长度的用户消息虽然罕见但可能（批量导入）。
+ *
+ * 只维护 `typedSeen` / `typedByDay`，**不碰 `byDay`**：调用方决定要不要就地
+ * 累加。全量重扫后紧跟 `reindex()` 时会整体重建，那里再累加就会重复计入。
+ */
+function collectUserChars(
+  db: Database,
+  from: number,
+): { added: Array<{ day: string; chars: number }>; maxInserted: number } {
+  const rows = db.query(USER_SQL).all(from) as UserRow[]
+  const added: Array<{ day: string; chars: number }> = []
+  let maxInserted = 0
+  for (const row of rows) {
+    const tc = row.tc
+    if (typeof tc !== "number") continue
+    const chars = typeof row.n === "number" ? row.n : 0
+    const inserted = row.inserted
+    if (typeof inserted === "number" && inserted > maxInserted) maxInserted = inserted
+    if (chars <= 0) continue
+    const key = `${tc}|${chars}`
+    if (typedSeen.has(key)) continue
+    typedSeen.add(key)
+    const day = dayKey(tc)
+    typedByDay.set(day, (typedByDay.get(day) ?? 0) + chars)
+    added.push({ day, chars })
+  }
+  return { added, maxInserted }
 }
 
 /**
@@ -321,6 +396,11 @@ function sweepRetired(): void {
 
     groups = next
     watermark = maxInserted
+    // 字符数没有 retired 那套账，全量重扫时直接重建：库里有几条就统计几条。
+    // 只更新 typedSeen/typedByDay，累加交给随后的 reindex()，避免重复计入。
+    typedSeen.clear()
+    typedByDay = new Map<string, number>()
+    collectUserChars(db, 0)
     // 只保留还活着的会话，避免同一条告警每次启动都重报
     knownSessions.clear()
     for (const id of live) knownSessions.add(id)
@@ -367,6 +447,11 @@ function refreshCache(): void {
       const inserted = row.inserted
       if (typeof inserted === "number" && inserted > watermark) watermark = inserted
     }
+    // 用户字符与 assistant 的增量窗口相同：typedSeen 挡掉重叠窗口里的老行。
+    // 这里就地累加（增量路径不重建 byDay）。
+    const userScan = collectUserChars(db, from)
+    for (const entry of userScan.added) accumulateChars(entry.day, entry.chars)
+    if (userScan.maxInserted > watermark) watermark = userScan.maxInserted
     lastError = undefined
   } catch (error) {
     // 以前这里只有一句注释，于是缓存建空时面板会显示一片 0，看起来像
@@ -415,6 +500,7 @@ function snapshotFromCache(mode: Exclude<RangeMode, "collapsed">): UsageSnapshot
     snap.totals.output += totals.output
     snap.totals.cached += totals.cached
     snap.totals.cost += totals.cost
+    snap.totals.typedChars += totals.typedChars
     for (const [modelID, bucket] of totals.models) {
       let target = perModel.get(modelID)
       if (!target) {

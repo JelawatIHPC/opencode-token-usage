@@ -19,10 +19,15 @@ const registries = {
 // so a no-op template is enough for a setup-only smoke test.
 const solidWebStub = { template: () => () => null }
 const stub = { Plugin: { define: (value) => value }, ...registries }
+// `@opencode/plugin/rpc` only maps an ESM condition in its package exports, so a
+// CommonJS require cannot resolve it. The contract is a plain definition, and the
+// app provides the real module, so returning it unchanged is faithful.
+const rpcStub = { Rpc: { define: (value) => value } }
 
 const load = Module._load
 Module._load = function (request, parent, isMain) {
   if (request === "@opencode/plugin/gui") return stub
+  if (request === "@opencode/plugin/rpc") return rpcStub
   if (request === "solid-js/web") return solidWebStub
   return load.call(this, request, parent, isMain)
 }
@@ -53,7 +58,11 @@ const stats = {
 const ctx = {
   id: "opencode-token-usage",
   signal: new AbortController().signal,
-  client: { experimental: { session: { stats: async () => stats } } },
+  client: {
+    experimental: { session: { stats: async () => stats } },
+    // 窗口进程读不到数据库，用户字符数走服务端 RPC。
+    rpc: () => ({ userChars: async () => ({ chars: 480_000, messages: 3_400 }) }),
+  },
   sessions: { current: () => undefined },
   layout: { open: () => {}, close: () => {} },
   dialogs: { open: () => {} },

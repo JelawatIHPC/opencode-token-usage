@@ -33,6 +33,7 @@ import {
   type RangeMode,
   type UsageSnapshot,
 } from "./core"
+import { Usage } from "./rpc"
 
 type Stats = Awaited<ReturnType<Context["client"]["experimental"]["session"]["stats"]>>
 
@@ -80,7 +81,7 @@ function totalOf(totals: MonthlyTotals): number {
 }
 
 /** `SessionStatsInfo` -> the snapshot shape the shared render helpers expect. */
-function toSnapshot(stats: Stats, label: string): UsageSnapshot {
+function toSnapshot(stats: Stats, label: string, typedChars: number): UsageSnapshot {
   const perModel = new Map<
     string,
     { tokens: number; cost: number; providers: Map<string, number> }
@@ -116,6 +117,7 @@ function toSnapshot(stats: Stats, label: string): UsageSnapshot {
       output: stats.tokens.output + stats.tokens.reasoning,
       cached: stats.tokens.cache.read + stats.tokens.cache.write,
       cost: stats.cost,
+      typedChars,
     },
     models: [...perModel.entries()]
       .map(([modelID, bucket]) => ({
@@ -423,7 +425,19 @@ export default Plugin.define({
           tools: "none",
         })
         if (ctx.signal.aborted || id !== sequence) return
-        const next = toSnapshot(stats, label)
+        // 用户字符数走服务端 RPC（窗口进程读不到数据库）。它是附加指标：
+        // 取不到就给 0 并在日志里留痕，不能让它把整个面板变成「不可用」。
+        let typedChars = 0
+        try {
+          const result = (await ctx.client.rpc(Usage).userChars({ from: start, to: Date.now() })) as {
+            chars?: number
+          }
+          typedChars = typeof result?.chars === "number" ? result.chars : 0
+        } catch (cause) {
+          console.error(`[token-usage] user char count failed: ${cause}`)
+        }
+        if (ctx.signal.aborted || id !== sequence) return
+        const next = toSnapshot(stats, label, typedChars)
         setSnapshot(next)
         if (CACHED_RANGES.has(mode)) {
           cache.set(cacheKey(mode), { snapshot: next, at: Date.now() })

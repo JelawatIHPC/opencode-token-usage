@@ -18,6 +18,14 @@ export type MonthlyTotals = {
   output: number
   cached: number
   cost: number
+  /**
+   * 用户消息正文的字符总数。
+   *
+   * 独立口径：user 行在库里没有 `tokens`，只有 `text`，所以「用户输入了多少」
+   * 只能按字符量衡量。它**不参与** total —— 字符不是 token，混在一起算会把
+   * 面板上唯一的可信总量毁掉。
+   */
+  typedChars: number
 }
 
 export type ModelRow = {
@@ -36,7 +44,7 @@ export type UsageSnapshot = {
 }
 
 export function emptySnapshot(label: string): UsageSnapshot {
-  return { label, totals: { input: 0, output: 0, cached: 0, cost: 0 }, models: [] }
+  return { label, totals: { input: 0, output: 0, cached: 0, cost: 0, typedChars: 0 }, models: [] }
 }
 
 const INT_FORMATTER = new Intl.NumberFormat("en-US")
@@ -266,7 +274,7 @@ export function colorForModel(modelID: string, l = MODEL_NAME_L): string {
   return `#${toHex((r + m) * 255)}${toHex((g + m) * 255)}${toHex((b + m) * 255)}`
 }
 
-/** 数字在前（与默认 Context 块一致），total 置顶；缓存率占最后一格，补齐 2 列网格。 */
+/** 数字在前（与默认 Context 块一致），total 置顶；缓存率与用户输入字符补齐网格。 */
 export function metricLines(totals: MonthlyTotals): Array<{ value: string; label: string }> {
   const total = totals.input + totals.output + totals.cached
   return [
@@ -276,6 +284,7 @@ export function metricLines(totals: MonthlyTotals): Array<{ value: string; label
     { value: formatInt(totals.cached), label: "cached" },
     { value: formatMoney(totals.cost), label: "spent" },
     { value: formatPercent(cacheRate(totals)), label: "cache rate" },
+    { value: formatInt(totals.typedChars), label: "user typed char" },
   ]
 }
 

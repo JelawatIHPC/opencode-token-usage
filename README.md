@@ -60,7 +60,7 @@ opencode plugin remove opencode-token-usage
 侧边栏显示当前周期：
 
 - 标题行：`Monthly tokens 2026-11` 之类的周期名
-- 指标：`total / input / output / cached / spent / cache rate`
+- 指标：`total / input / output / cached / spent / cache rate / user typed char`
 - `Top models`：模型名 + 供应商标签 + token 数 + 花费
 
 点击周期标题循环切换 `monthly → weekly → daily → collapsed → yearly`，`collapsed` 只保留标题行。周期选择保存在 TUI 的插件存储里，跨重启有效。
@@ -92,6 +92,13 @@ opencode plugin remove opencode-token-usage
 | `cached` | `tokens.cache.read + tokens.cache.write` |
 | `spent` | 会话累计花费 |
 | `cache rate` | `cached / (input + cached)`，即缓存命中占全部 prompt token 的比例 |
+| `user typed char` | 用户消息正文的字符总数（**独立口径**，不进 `total`） |
+
+`user typed char` 统计的是「用户自己打了多少字」，与 token 完全不同源：数据库里的 `user` 消息没有 `tokens` 字段，只有 `text`，所以只能按字符量衡量。`length()` 在 SQLite 里按 Unicode 码点计数，一个汉字算 1 个字符。它**不参与** `total`——字符不是 token，混算会毁掉总量指标。
+
+去重口径与 token 侧一致：fork 会把 fork 点之前的消息连 `time.created` 一起复制到新会话，按 `time.created + 正文` 折叠，避免用户只打一次的字被算两次。V1 迁移遗留的极少数 `part` 行不计入。
+
+TUI 读本地库；Desktop 窗口进程没有 `bun:sqlite`，改由服务端入口执行同一条查询、经 RPC（`opencode-token-usage.usage.userChars`）送回。这条 RPC 是附加指标：取不到时该项显示 0，不会让整个面板变成「不可用」。
 
 模型按 `model.id` 合并，切换供应商不会裂成两行；同一模型由多个供应商提供时，标签显示 token 最多的供应商并附 `+N`。桌面面板取全局统计，不按当前会话过滤。
 
@@ -100,7 +107,8 @@ opencode plugin remove opencode-token-usage
 仓库根目录就是插件包根目录：
 
 ```
-src/index.ts        Server part（插件身份）
+src/index.ts        Server part（插件身份 + GUI 的数据 RPC）
+src/rpc.ts          RPC 契约：GUI 需要的用户字符统计
 src/tui.tsx         TUI part
 src/gui.tsx         GUI part 源码
 src/core.ts         TUI/GUI 共用的纯逻辑
