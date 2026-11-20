@@ -96,9 +96,11 @@ opencode plugin remove opencode-token-usage
 
 `user typed char` 统计的是「用户自己打了多少字」，与 token 完全不同源：数据库里的 `user` 消息没有 `tokens` 字段，只有 `text`，所以只能按字符量衡量。`length()` 在 SQLite 里按 Unicode 码点计数，一个汉字算 1 个字符。它**不参与** `total`——字符不是 token，混算会毁掉总量指标。
 
-去重口径与 token 侧一致：fork 会把 fork 点之前的消息连 `time.created` 一起复制到新会话，按 `time.created + 正文` 折叠，避免用户只打一次的字被算两次。V1 迁移遗留的极少数 `part` 行不计入。
+去重口径与 token 侧一致：fork 会把 fork 点之前的消息连 `time.created` 一起复制到新会话，按 `time.created + 正文长度` 折叠，避免用户只打一次的字被算两次。V1 迁移遗留的极少数 `part` 行不计入。
 
-TUI 读本地库；Desktop 窗口进程没有 `bun:sqlite`，改由服务端入口执行同一条查询、经 RPC（`opencode-token-usage.usage.userChars`）送回。这条 RPC 是附加指标：取不到时该项显示 0，不会让整个面板变成「不可用」。
+**账本落地保存**，与 token 侧的 `retired` 同一语义：会话被删了，里面打过的字依然算数。账本存消息指纹（`tc|chars`）而不是「按天累加值」——累加值一旦裁剪掉旧条目，下一次全量扫描会把还活着的老行再算一遍，总量静默虚高；指纹天然幂等，重扫、重启、跨实例都不会算重。
+
+TUI 读本地库并把账本存进 TUI 的插件存储；Desktop 窗口进程没有 `bun:sqlite`，改由服务端入口执行同一套扫描、经 RPC（`opencode-token-usage.usage.userChars`）回答，账本存进服务端存储（`plugin:<id>:typedChars`）。两端各有一份，扫的是同一个库，结果收敛到同一个值。这条 RPC 是附加指标：取不到时该项显示 0，不会让整个面板变成「不可用」。
 
 模型按 `model.id` 合并，切换供应商不会裂成两行；同一模型由多个供应商提供时，标签显示 token 最多的供应商并附 `+N`。桌面面板取全局统计，不按当前会话过滤。
 

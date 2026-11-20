@@ -34,9 +34,19 @@ const STORAGE_KEY = "settings"
 const RETIRED_KEY = "retired"
 /** 模型 ID -> 显示名，落地保存。模型下架后目录里查不到，还要靠它出名字 */
 const MODEL_NAMES_KEY = "modelNames"
+/**
+ * 用户字符账本：已计入的消息指纹（`tc|chars`），落地保存。
+ *
+ * 与 `retired` 同一语义 —— 会话被删了，里面打过的字依然算数。指纹而不是
+ * 「按天累加值」是有意的：累加值丢掉旧条目后，下一次全量扫描会把还活着的
+ * 老行当成新行再加一遍，总量静默虚高；指纹天然幂等，重扫多少次都一样。
+ */
+const TYPED_KEY = "typedChars"
 const MAX_RETIRED_ENTRIES = 20_000
 const MAX_KNOWN_SESSIONS = 5_000
 const MAX_MODEL_NAMES = 2_000
+/** 全库 user 消息实测 3.5k 量级，留足余量 */
+const MAX_TYPED_ENTRIES = 50_000
 
 /**
  * 聚合层：一次全量扫描 -> 进程内缓存，之后的每次刷新只扫水位线以上的新行，
@@ -179,14 +189,17 @@ const retired = new Map<string, Group>()
 const knownSessions = new Set<string>()
 /** 由 setup() 注入，把 retired / knownSessions 写回 storage */
 let persistRetired: (() => void) | undefined
+/** 由 setup() 注入，把字符账本写回 storage */
+let persistTyped: (() => void) | undefined
 let byDay = new Map<string, DayTotals>()
 /**
- * 用户字符的增量状态。
+ * 用户字符账本。
  *
- * `typedSeen` 是已计入的指纹（`tc|chars`），用来挡掉 fork 副本重复累加；
- * `typedByDay` 是按天的字符总量。两份都不落地保存：用户字符是附加指标，
- * 不承担「删除后仍要保留花费」的账 —— 会话被删时字符数跟着减少是正确语义，
- * 那些字还在，但不再是本面板统计的对象。
+ * `typedSeen` 是已计入的消息指纹（`tc|chars`），落地保存，幂等 —— 重扫、
+ * 重启、跨 TUI 实例都不会算重。`typedByDay` 只是它的派生物（按天求和），
+ * 不单独持久化：两份数据一旦不同步就是 bug 温床，推导比同步安全。
+ *
+ * 会话被删时字符数**不减少**：和 `retired` 一样，字确实打过了。
  */
 const typedSeen = new Set<string>()
 let typedByDay = new Map<string, number>()
@@ -293,6 +306,19 @@ function accumulate(group: Group): void {
   if (provider !== "") bucket.providers.set(provider, (bucket.providers.get(provider) ?? 0) + tokens)
 }
 
+/** 由指纹集合重建按天索引。指纹是唯一的真源，派生值不落地。 */
+function reindexTyped(): void {
+  typedByDay = new Map<string, number>()
+  for (const fp of typedSeen) {
+    const [tcText, charsText] = fp.split("|")
+    const tc = Number(tcText)
+    const chars = Number(charsText)
+    if (!Number.isFinite(tc) || !Number.isFinite(chars) || chars <= 0) continue
+    const day = dayKey(tc)
+    typedByDay.set(day, (typedByDay.get(day) ?? 0) + chars)
+  }
+}
+
 /** 由指纹表全量重建按天索引。groups 优先，retired 里已复活的指纹不重复计入。 */
 function reindex(): void {
   byDay = new Map<string, DayTotals>()
@@ -300,7 +326,8 @@ function reindex(): void {
   for (const [fp, group] of retired) {
     if (!groups.has(fp)) accumulate(group)
   }
-  // 字符数只来自 typedByDay：会话被删时那些字也跟着消失，这是有意的语义。
+  // 字符账本独立于 assistant 的账：库里没有的会话，打过的字照样计入。
+  reindexTyped()
   for (const [day, chars] of typedByDay) accumulateChars(day, chars)
 }
 
@@ -315,14 +342,13 @@ function accumulateChars(day: string, chars: number): void {
 }
 
 /**
- * 扫 `user` 行，把新出现的字符记进增量状态，返回新计入的部分与最大 `time_created`。
+ * 扫 `user` 行，把新出现的字符记进账本，返回新计入的部分与最大 `time_created`。
  *
  * 去重键是 `tc|chars`：fork 会复制 `time.created` 与正文完全相同的副本，
  * 只按时间分组会把同一段文字算两次。正文长度也进键，是因为同一毫秒内出现
  * 两条不同长度的用户消息虽然罕见但可能（批量导入）。
  *
- * 只维护 `typedSeen` / `typedByDay`，**不碰 `byDay`**：调用方决定要不要就地
- * 累加。全量重扫后紧跟 `reindex()` 时会整体重建，那里再累加就会重复计入。
+ * 只维护 `typedSeen` 这一个真源，`typedByDay` 由 `reindexTyped()` 推导。
  */
 function collectUserChars(
   db: Database,
@@ -341,9 +367,7 @@ function collectUserChars(
     const key = `${tc}|${chars}`
     if (typedSeen.has(key)) continue
     typedSeen.add(key)
-    const day = dayKey(tc)
-    typedByDay.set(day, (typedByDay.get(day) ?? 0) + chars)
-    added.push({ day, chars })
+    added.push({ day: dayKey(tc), chars })
   }
   return { added, maxInserted }
 }
@@ -396,17 +420,17 @@ function sweepRetired(): void {
 
     groups = next
     watermark = maxInserted
-    // 字符数没有 retired 那套账，全量重扫时直接重建：库里有几条就统计几条。
-    // 只更新 typedSeen/typedByDay，累加交给随后的 reindex()，避免重复计入。
-    typedSeen.clear()
-    typedByDay = new Map<string, number>()
+    // 字符账本**不清空**：它和 retired 一样只增不减，库里已经没有的会话
+    // 打过的字依然算数。这里只把新出现的行补进账本。
     collectUserChars(db, 0)
     // 只保留还活着的会话，避免同一条告警每次启动都重报
     knownSessions.clear()
     for (const id of live) knownSessions.add(id)
     trimRetired()
+    trimTyped()
     reindex()
     persistRetired?.()
+    persistTyped?.()
     lastError = undefined
   } catch (error) {
     lastError = error instanceof Error ? error.message : String(error)
@@ -432,6 +456,23 @@ function trimRetired(): void {
   console.warn(`[token-usage] retired set capped, dropped ${drop} oldest fingerprints`)
 }
 
+/**
+ * 字符账本同样裁剪，按 Set 插入序丢最老的。
+ *
+ * 丢掉的指纹会让那几条字符不再计入 —— 这是**少算**，不是多算，因为指纹
+ * 只是去重凭据，总量由剩下的指纹推导，不会把老行重新认成新行。
+ */
+function trimTyped(): void {
+  if (typedSeen.size <= MAX_TYPED_ENTRIES) return
+  const drop = typedSeen.size - MAX_TYPED_ENTRIES
+  let n = 0
+  for (const fp of typedSeen) {
+    if (n++ >= drop) break
+    typedSeen.delete(fp)
+  }
+  console.warn(`[token-usage] typed char ledger capped, dropped ${drop} oldest fingerprints`)
+}
+
 /** 扫描并把新行折进缓存。首次全量，之后只扫水位线以上。 */
 function refreshCache(): void {
   let db: Database | null = null
@@ -452,6 +493,11 @@ function refreshCache(): void {
     const userScan = collectUserChars(db, from)
     for (const entry of userScan.added) accumulateChars(entry.day, entry.chars)
     if (userScan.maxInserted > watermark) watermark = userScan.maxInserted
+    // 只有真的补进了新字符才写盘：每次刷新都写会让 storage 无谓抖动。
+    if (userScan.added.length > 0) {
+      trimTyped()
+      persistTyped?.()
+    }
     lastError = undefined
   } catch (error) {
     // 以前这里只有一句注释，于是缓存建空时面板会显示一片 0，看起来像
@@ -817,6 +863,22 @@ export default Plugin.define({
         draft.knownSessions = sessions
       }).catch((error: unknown) => {
         console.error(`[token-usage] failed to persist retired set: ${error}`)
+      })
+    }
+
+    // 字符账本：与 retired 同一语义，落地保存。指纹数组在 storage 里可读性尚可，
+    // 且天然幂等 —— 读回来的老指纹会挡掉重扫时的重复计入。
+    const [typedState, updateTyped] = context.storage.store<{ entries: string[] }>(TYPED_KEY, {
+      initial: { entries: [] },
+    })
+    for (const fp of typedState.entries ?? []) typedSeen.add(fp)
+
+    persistTyped = () => {
+      const entries = [...typedSeen].slice(-MAX_TYPED_ENTRIES)
+      void updateTyped((draft) => {
+        draft.entries = entries
+      }).catch((error: unknown) => {
+        console.error(`[token-usage] failed to persist typed char ledger: ${error}`)
       })
     }
 
