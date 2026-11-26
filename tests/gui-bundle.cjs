@@ -60,6 +60,13 @@ const ctx = {
   signal: new AbortController().signal,
   client: {
     experimental: { session: { stats: async () => stats } },
+    // The catalog is the only source of real display names; deriving from the
+    // id would give "Example Model" instead of the configured "EXAMPLE-6.2".
+    model: {
+      list: async () => ({
+        data: [{ id: "vendor/example-model", providerID: "example", name: "EXAMPLE-6.2" }],
+      }),
+    },
     // 窗口进程读不到数据库，用户字符数走服务端 RPC。
     rpc: () => ({ userChars: async () => ({ chars: 480_000, messages: 3_400 }) }),
   },

@@ -10,18 +10,19 @@ import {
   colorForModel,
   dayKey,
   emptySnapshot,
-  fallbackModelLabel,
   formatCompact,
   formatMoney,
   metricLines,
   MODEL_TAG_L,
   modelIdOf,
   modelTagLines,
+  mergeModelNames,
   normalizeRange,
   periodStart,
   providerOf,
   RANGE_ORDER,
   rangeTitle,
+  resolveModelLabel,
   type RangeMode,
   type Settings,
   type UsageSnapshot,
@@ -600,33 +601,17 @@ let persistModelNames: (() => void) | undefined
  * 拉一次模型目录，把 id -> 显示名**合并**进缓存。
  *
  * 合并而不是替换，就是「下架后还有名字」的全部实现：替换会把已经消失的
- * 模型从缓存里抹掉，下次渲染就只能退化到 id 推导。
- *
- * 同一 id 可能被多个供应商同时上架，而且**名字不保证一致**（同一模型在不同
- * 供应商目录里写法可能不同）。按 providerID 排序后再逐条覆盖，赢家因此是
- * 确定的 —— 目录顺序变了、某次请求少返回一个 provider，都不会让面板上的
- * 名字跟着跳。
+ * 模型从缓存里抹掉，下次渲染就只能退化到 id 推导。合并规则见
+ * `core.mergeModelNames`，GUI 走同一份逻辑。
  */
 function ensureModelNames(client: Context["client"]): Promise<void> {
   if (!namesFetch) {
     namesFetch = client.model
       .list()
       .then((res) => {
-        const entries = [...res.data].sort((a, b) =>
-          a.providerID === b.providerID ? 0 : a.providerID < b.providerID ? -1 : 1,
-        )
-        let changed = false
-        for (const info of entries) {
-          const name = info.name?.trim()
-          if (!name) continue
-          if (modelNames.get(info.id) === name) continue
-          modelNames.set(info.id, name)
-          changed = true
-        }
-        if (changed) {
-          trimModelNames()
-          persistModelNames?.()
-        }
+        if (!mergeModelNames(modelNames, res.data)) return
+        trimModelNames()
+        persistModelNames?.()
       })
       .catch((error: unknown) => {
         // 失败不致命：缓存里的旧名字和 id 推导都还能用；清掉 promise 让下次能重试
@@ -650,13 +635,13 @@ function trimModelNames(): void {
 }
 
 /**
- * 有显示名用显示名；没有就用 id 末段推导：vendor/some-model -> Some Model
+ * 有目录名用目录名；没有就用 id 末段推导：vendor/some-model -> Some Model
  *
  * 目录里的官方名原样直出，不做归一化：试过把横杠全换成空格，但 GPT-6 Luna
  * 这类名字里横杠本来就是产品名的一部分（GPT-6），替掉反而错了。
  */
 function modelLabel(modelID: string): string {
-  return modelNames.get(modelID) ?? fallbackModelLabel(modelID)
+  return resolveModelLabel(modelID, modelNames)
 }
 
 function View(props: {

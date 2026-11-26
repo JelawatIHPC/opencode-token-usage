@@ -18,6 +18,7 @@
   "scripts": {
     "build:gui": "vite build",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.gui.json",
+    "test": "bun test tests/core.test.ts",
     "test:bundle": "node tests/gui-bundle.cjs"
   },
   "dependencies": {

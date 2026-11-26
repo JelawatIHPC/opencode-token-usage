@@ -220,6 +220,50 @@ export function fallbackModelLabel(modelID: string): string {
     .join(" ")
 }
 
+/**
+ * 有目录名就用目录名，否则退回 id 推导。
+ *
+ * 目录名要原样使用：配置里写的是 `GPT-6.2 Astra`，id 推导只能给出
+ * `Gpt 6.2 Astra` —— 大小写和连字符都丢了，那种“差不多”的名字是错的。
+ */
+export function resolveModelLabel(modelID: string, names: ReadonlyMap<string, string>): string {
+  return names.get(modelID) ?? fallbackModelLabel(modelID)
+}
+
+/** 目录里的一条模型记录，只取取名字需要的字段 */
+export type ModelNameEntry = {
+  id: string
+  providerID: string
+  name?: string | null
+}
+
+/**
+ * 把目录里的名字合并进缓存，返回是否有变化。
+ *
+ * 合并而不是替换：模型下架后目录里就没有它了，可历史用量还得显示名字。
+ *
+ * 同一 id 可能被多个供应商同时上架，而且**名字不保证一致**。按 providerID
+ * 排序后再逐条覆盖，赢家因此是确定的 —— 目录顺序变了、某次请求少返回一个
+ * provider，都不会让面板上的名字跟着跳。
+ */
+export function mergeModelNames(
+  target: Map<string, string>,
+  entries: readonly ModelNameEntry[],
+): boolean {
+  const sorted = [...entries].sort((a, b) =>
+    a.providerID === b.providerID ? 0 : a.providerID < b.providerID ? -1 : 1,
+  )
+  let changed = false
+  for (const info of sorted) {
+    const name = info.name?.trim()
+    if (!name) continue
+    if (target.get(info.id) === name) continue
+    target.set(info.id, name)
+    changed = true
+  }
+  return changed
+}
+
 /** djb2 哈希：同一 model-id 颜色稳定 */
 function hashString(input: string): number {
   let hash = 5381

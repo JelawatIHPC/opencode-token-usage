@@ -20,15 +20,16 @@ import {
 } from "@opencode/plugin/gui"
 import {
   colorForModel,
-  fallbackModelLabel,
   formatCompact,
   formatMoney,
+  mergeModelNames,
   metricLines,
   MODEL_TAG_L,
   modelTags,
   normalizeRange,
   periodStart,
   rangeTitle,
+  resolveModelLabel,
   type MonthlyTotals,
   type RangeMode,
   type UsageSnapshot,
@@ -44,6 +45,13 @@ const PANEL_ID = "usage"
 const PANEL_KEY = "usage"
 const RANGE_KEY = "monthly-tokens.range"
 const CACHE_KEY = "monthly-tokens.cache"
+/** Display names for model ids, kept across restarts like the usage cache. */
+const MODEL_NAMES_KEY = "monthly-tokens.model-names"
+/**
+ * Catalog entries are cheap but this lives in localStorage, so cap it. The
+ * directory adds a few dozen models a year, far below the ceiling.
+ */
+const MAX_MODEL_NAMES = 2_000
 
 type GuiRange = Exclude<RangeMode, "collapsed">
 
@@ -358,6 +366,56 @@ export default Plugin.define({
     const CACHED_RANGES: ReadonlySet<GuiRange> = new Set(["monthly", "yearly"])
     const CACHE_LIMIT = 8
 
+    // Model display names come from the catalog, not from the database: a
+    // message only records `{ id, providerID }`, so deriving a label from the
+    // id turns `gpt-6.2-astra` into "Gpt 6.2 Astra" and loses both the case and
+    // the hyphen the operator configured. Only the catalog knows the real name.
+    //
+    // The cache is additive and persisted: a delisted model keeps the name it
+    // was last confirmed with, and only an unknown id falls back to deriving.
+    const modelNames = new Map<string, string>()
+    try {
+      const raw = localStorage.getItem(MODEL_NAMES_KEY)
+      const parsed = raw === null ? undefined : (JSON.parse(raw) as unknown)
+      if (parsed && typeof parsed === "object") {
+        for (const [id, name] of Object.entries(parsed as Record<string, unknown>)) {
+          if (typeof name === "string" && name !== "") modelNames.set(id, name)
+        }
+      }
+    } catch {
+      // A corrupt cache only costs one catalog request's worth of patience.
+    }
+
+    // The map is plain state, so renders cannot see it change; this signal is
+    // what makes a late-arriving catalog repaint the labels.
+    const [namesVersion, setNamesVersion] = createSignal(0)
+    const labelFor = (modelID: string) => {
+      namesVersion()
+      return resolveModelLabel(modelID, modelNames)
+    }
+
+    const loadModelNames = async () => {
+      try {
+        const res = await ctx.client.model.list()
+        if (!mergeModelNames(modelNames, res.data)) return
+        while (modelNames.size > MAX_MODEL_NAMES) {
+          const oldest = modelNames.keys().next()
+          if (oldest.done) break
+          modelNames.delete(oldest.value)
+        }
+        try {
+          localStorage.setItem(MODEL_NAMES_KEY, JSON.stringify(Object.fromEntries(modelNames)))
+        } catch {
+          // Storage may be full; the in-memory map still serves this window.
+        }
+        setNamesVersion((value) => value + 1)
+      } catch (cause) {
+        // Names are decoration: keep the derived ones and keep rendering.
+        console.error(`[token-usage] model list failed: ${cause}`)
+      }
+    }
+
+
     // `at` only orders entries for the size cap; it is not an expiry.
     const cache = new Map<string, { snapshot: UsageSnapshot; at: number }>()
     const cacheKey = (mode: GuiRange) => `${mode}|${periodStart(mode).label}`
@@ -462,6 +520,9 @@ export default Plugin.define({
     }
 
     void refresh()
+    // Names change only when the catalog does; once per mount is enough. The
+    // derived labels show meanwhile, so this never blocks the first paint.
+    void loadModelNames()
     const timer = setInterval(() => void refresh(), REFRESH_MS)
     onCleanup(() => clearInterval(timer))
 
@@ -577,7 +638,7 @@ export default Plugin.define({
                   </span>
                   <Show when={snap.models[0]} keyed>
                     {(row) => {
-                      const name = fallbackModelLabel(row.modelID)
+                      const name = labelFor(row.modelID)
                       const color = colorForModel(row.modelID)
                       const dim = colorForModel(row.modelID, MODEL_TAG_L)
                       return (
@@ -676,7 +737,7 @@ export default Plugin.define({
                           return (
                             <div class="mt-model">
                               <div class="mt-model-name" style={{ color: nameColor }}>
-                                {fallbackModelLabel(row.modelID)}
+                                {labelFor(row.modelID)}
                               </div>
                               <div class="mt-model-row">
                                 <div class="mt-tags">
