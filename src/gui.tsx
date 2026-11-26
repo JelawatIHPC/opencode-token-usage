@@ -20,6 +20,8 @@ import {
 } from "@opencode/plugin/gui"
 import {
   colorForModel,
+  decodeModelNames,
+  encodeModelNames,
   formatCompact,
   formatMoney,
   mergeModelNames,
@@ -373,18 +375,16 @@ export default Plugin.define({
     //
     // The cache is additive and persisted: a delisted model keeps the name it
     // was last confirmed with, and only an unknown id falls back to deriving.
-    const modelNames = new Map<string, string>()
-    try {
-      const raw = localStorage.getItem(MODEL_NAMES_KEY)
-      const parsed = raw === null ? undefined : (JSON.parse(raw) as unknown)
-      if (parsed && typeof parsed === "object") {
-        for (const [id, name] of Object.entries(parsed as Record<string, unknown>)) {
-          if (typeof name === "string" && name !== "") modelNames.set(id, name)
-        }
+    // Stored as the same array the TUI writes, so both read the same shape.
+    const modelNames = (() => {
+      try {
+        const raw = localStorage.getItem(MODEL_NAMES_KEY)
+        return raw === null ? new Map<string, string>() : decodeModelNames(JSON.parse(raw))
+      } catch {
+        // A corrupt cache only costs one catalog request's worth of patience.
+        return new Map<string, string>()
       }
-    } catch {
-      // A corrupt cache only costs one catalog request's worth of patience.
-    }
+    })()
 
     // The map is plain state, so renders cannot see it change; this signal is
     // what makes a late-arriving catalog repaint the labels.
@@ -398,13 +398,11 @@ export default Plugin.define({
       try {
         const res = await ctx.client.model.list()
         if (!mergeModelNames(modelNames, res.data)) return
-        while (modelNames.size > MAX_MODEL_NAMES) {
-          const oldest = modelNames.keys().next()
-          if (oldest.done) break
-          modelNames.delete(oldest.value)
-        }
         try {
-          localStorage.setItem(MODEL_NAMES_KEY, JSON.stringify(Object.fromEntries(modelNames)))
+          localStorage.setItem(
+            MODEL_NAMES_KEY,
+            JSON.stringify(encodeModelNames(modelNames, MAX_MODEL_NAMES)),
+          )
         } catch {
           // Storage may be full; the in-memory map still serves this window.
         }

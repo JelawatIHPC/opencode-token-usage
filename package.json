@@ -19,7 +19,8 @@
     "build:gui": "vite build",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.gui.json",
     "test": "bun test tests/core.test.ts",
-    "test:bundle": "node tests/gui-bundle.cjs"
+    "test:bundle": "node tests/gui-bundle.cjs",
+    "test:names": "node tests/gui-names.cjs"
   },
   "dependencies": {
     "@opencode/plugin": "^2.2.6"
@@ -33,6 +34,7 @@
     "@opentui/core": "^0.8.1",
     "@opentui/solid": "^0.8.1",
     "@types/bun": "^1.4.4",
+    "happy-dom": "^21.0.4",
     "solid-js": "^1.9.18",
     "typescript": "^5.9.3",
     "vite": "^7.3.7",

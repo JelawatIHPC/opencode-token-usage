@@ -17,12 +17,15 @@ import {
   modelIdOf,
   modelTagLines,
   mergeModelNames,
+  decodeModelNames,
+  encodeModelNames,
   normalizeRange,
   periodStart,
   providerOf,
   RANGE_ORDER,
   rangeTitle,
   resolveModelLabel,
+  type ModelNameRecord,
   type RangeMode,
   type Settings,
   type UsageSnapshot,
@@ -162,7 +165,7 @@ type RetiredState = {
 
 /** 落地保存的模型名缓存。数组而不是 Record：storage 里读起来直观，顺序也可控。 */
 type ModelNameState = {
-  names: Array<{ id: string; name: string }>
+  names: Array<ModelNameRecord>
 }
 
 /** 按天聚合的派生索引，切换周期时只读它 */
@@ -643,7 +646,6 @@ function trimModelNames(): void {
 function modelLabel(modelID: string): string {
   return resolveModelLabel(modelID, modelNames)
 }
-
 function View(props: {
   context: Context
   settings: Store<Settings>
@@ -869,16 +871,13 @@ export default Plugin.define({
 
     // 模型名缓存同样落地：模型下架后目录里就没有它了，名字只能靠这份历史。
     // 在 setup 里同步装入，保证首帧渲染就能用上，不会先闪一下 id 推导的名字。
+    // 编解码与 GUI 共用 core 里那一对，两端格式不会分叉。
     const [nameState, updateModelNames] = context.storage.store<ModelNameState>(MODEL_NAMES_KEY, {
       initial: { names: [] },
     })
-    for (const entry of nameState.names ?? []) {
-      if (entry?.id && entry.name) modelNames.set(entry.id, entry.name)
-    }
+    for (const [id, name] of decodeModelNames(nameState.names)) modelNames.set(id, name)
     persistModelNames = () => {
-      const names = [...modelNames.entries()]
-        .slice(-MAX_MODEL_NAMES)
-        .map(([id, name]) => ({ id, name }))
+      const names = encodeModelNames(modelNames, MAX_MODEL_NAMES)
       void updateModelNames((draft) => {
         draft.names = names
       }).catch((error: unknown) => {

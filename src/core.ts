@@ -237,6 +237,35 @@ export type ModelNameEntry = {
   name?: string | null
 }
 
+/** 持久化后的一条记录 */
+export type ModelNameRecord = { id: string; name: string }
+
+/**
+ * 把缓存编成可持久化的数组，超出上限时丢最老的。
+ *
+ * 两端共用同一格式，TUI 写 storage、GUI 写 localStorage，读回来必须等价。
+ * 丢最老是安全的：只会让最老的模型退回 id 推导，不会让任何模型显示错误名字。
+ */
+export function encodeModelNames(
+  names: ReadonlyMap<string, string>,
+  limit: number,
+): ModelNameRecord[] {
+  const all = [...names.entries()].map(([id, name]) => ({ id, name }))
+  return all.length > limit ? all.slice(-limit) : all
+}
+
+/** 解码持久化的数组；坏数据一律跳过，不让一条脏记录毁掉整份缓存。 */
+export function decodeModelNames(value: unknown): Map<string, string> {
+  const names = new Map<string, string>()
+  if (!Array.isArray(value)) return names
+  for (const entry of value as Array<Partial<ModelNameRecord> | null>) {
+    if (typeof entry?.id !== "string" || entry.id === "") continue
+    if (typeof entry.name !== "string" || entry.name === "") continue
+    names.set(entry.id, entry.name)
+  }
+  return names
+}
+
 /**
  * 把目录里的名字合并进缓存，返回是否有变化。
  *

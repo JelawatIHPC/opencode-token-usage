@@ -1,5 +1,11 @@
 import { describe, expect, test } from "bun:test"
-import { fallbackModelLabel, mergeModelNames, resolveModelLabel } from "../src/core"
+import {
+  decodeModelNames,
+  encodeModelNames,
+  fallbackModelLabel,
+  mergeModelNames,
+  resolveModelLabel,
+} from "../src/core"
 
 describe("fallbackModelLabel", () => {
   test("derives a label from the id tail only", () => {
@@ -48,5 +54,78 @@ describe("mergeModelNames", () => {
     ])
     expect(first.get("m")).toBe(second.get("m"))
     expect(first.get("m")).toBe("From Beta")
+  })
+})
+
+describe("model name cache survives a removed definition", () => {
+  test("a name seen once still renders after the model leaves the catalog", () => {
+    const names = new Map<string, string>()
+    // First run: the model is configured and the catalog reports its name.
+    mergeModelNames(names, [{ id: "gpt-6.2-astra", providerID: "a6api", name: "GPT-6.2 Astra" }])
+    expect(resolveModelLabel("gpt-6.2-astra", names)).toBe("GPT-6.2 Astra")
+
+    // The definition is deleted from the config; the catalog no longer has it.
+    // A merge with the current (empty) catalog must not erase the cached name.
+    const current = [{ id: "some-other-model", providerID: "a6api", name: "Other" }]
+    mergeModelNames(names, current)
+
+    expect(names.has("gpt-6.2-astra")).toBe(true)
+    expect(resolveModelLabel("gpt-6.2-astra", names)).toBe("GPT-6.2 Astra")
+  })
+
+  test("a restart round-trip through storage keeps the name", () => {
+    const before = new Map<string, string>()
+    mergeModelNames(before, [
+      { id: "gpt-6.2-astra", providerID: "a6api", name: "GPT-6.2 Astra" },
+    ])
+
+    // What gets written to storage, then read back by a fresh process.
+    const persisted = JSON.parse(JSON.stringify(encodeModelNames(before, 2000)))
+    const after = decodeModelNames(persisted)
+
+    expect(after.get("gpt-6.2-astra")).toBe("GPT-6.2 Astra")
+    expect(resolveModelLabel("gpt-6.2-astra", after)).toBe("GPT-6.2 Astra")
+  })
+
+  test("the round-trip format is the same for both entries", () => {
+    // TUI writes to plugin storage, GUI to localStorage; both must agree.
+    const names = new Map([
+      ["b", "B"],
+      ["a", "A"],
+    ])
+    const encoded = encodeModelNames(names, 2000)
+    expect(Array.isArray(encoded)).toBe(true)
+    expect(decodeModelNames(encoded)).toEqual(names)
+  })
+
+  test("the cap drops the oldest ids but keeps the newest", () => {
+    const names = new Map([
+      ["old", "Old"],
+      ["mid", "Mid"],
+      ["new", "New"],
+    ])
+    const encoded = encodeModelNames(names, 2)
+    expect(encoded.map((entry) => entry.id)).toEqual(["mid", "new"])
+    const decoded = decodeModelNames(encoded)
+    expect(decoded.has("old")).toBe(false)
+    expect(decoded.get("new")).toBe("New")
+  })
+
+  test("corrupt entries are skipped without losing the good ones", () => {
+    const decoded = decodeModelNames([
+      { id: "good", name: "Good" },
+      { id: "", name: "NoId" },
+      { id: "noname", name: "" },
+      { name: "MissingId" },
+      null,
+      "junk",
+    ])
+    expect(decoded.size).toBe(1)
+    expect(decoded.get("good")).toBe("Good")
+  })
+
+  test("a non-array value decodes to an empty cache instead of throwing", () => {
+    expect(decodeModelNames(undefined).size).toBe(0)
+    expect(decodeModelNames({ gpt: "GPT" }).size).toBe(0)
   })
 })
