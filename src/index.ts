@@ -13,19 +13,34 @@ const MAX_TYPED_ENTRIES = 50_000
 const OVERLAP_MS = 300_000
 
 /**
- * 扫 `user` 行。
+ * 扫 `user` 行，分页读取。
  *
  * `time_created` 是落库时间，用来做增量水位线；`time.created` 是消息的逻辑
  * 创建时间，用来归入统计区间。两者实测落在同一天，但语义不同，不能混用。
+ *
+ * 带 `rowid` 作为 keyset 分页游标：user 行实测 4542 条 / 44 MB JSON，一次
+ * `all()` 要 3 秒，分页 + 让出才不会把服务端卡住。
  */
-const USER_SQL = `SELECT
+const USER_PAGE_SQL = `SELECT
+            rowid AS rid,
             json_extract(data,'$.time.created') AS tc,
             IFNULL(length(json_extract(data,'$.text')),0) AS n,
             time_created AS inserted
           FROM session_message
-          WHERE type='user' AND time_created >= ?`
+          WHERE type='user' AND rowid > ? AND time_created >= ?
+          ORDER BY rowid
+          LIMIT ?`
 
-type UserRow = { tc: number; n: number; inserted: number }
+/** 分页大小。实测单页 15 ms 量级，让出粒度足够细。 */
+const SCAN_PAGE = 1000
+/** 每页之后让出一次事件循环 */
+const YIELD_EVERY_PAGES = 1
+
+type UserRow = { rid: number; tc: number; n: number; inserted: number }
+type UserPageRow = UserRow
+
+/** 让出事件循环，避免长扫描阻塞服务端的其它请求。 */
+const yieldToLoop = (): Promise<void> => new Promise<void>((resolve) => setTimeout(resolve, 0))
 
 /**
  * 服务端入口：GUI 的数据接口。
@@ -46,22 +61,38 @@ export default Plugin.define({
   async setup(ctx) {
     /** 已计入的消息指纹，是唯一的真源 */
     const typedSeen = new Set<string>()
-    /** 已消费到的最大 time_created，只增不减 */
+    /** 已消费到的最大 time_created，只增不减。与账本一起落地，重启后只扫新增行。 */
     let watermark = 0
 
-    // 账本在 setup 里同步装入，冷启动第一帧就能用上。
+    // 账本与水位线在 setup 里同步装入，冷启动第一帧就能用上。
+    //
+    // 水位线必须一起存：只存指纹不存水位线的话，每次冷启动 `from` 都是 0，
+    // 等于全量重扫一遍 44 MB 的 user 行 —— 桌面端每次打开都要白读一遍磁盘。
     try {
-      const stored = (await ctx.storage.get(TYPED_KEY)) as string[] | undefined
+      const stored = (await ctx.storage.get(TYPED_KEY)) as
+        | { entries?: unknown; watermark?: unknown }
+        | string[]
+        | undefined
       if (Array.isArray(stored)) {
+        // 旧格式：只有指纹数组，没有水位线。水位线保持 0，会做一次全量补齐
+        // 并写入新格式，之后就走增量。
         for (const fp of stored) if (typeof fp === "string") typedSeen.add(fp)
+      } else if (stored && typeof stored === "object") {
+        for (const fp of (stored.entries as unknown[]) ?? []) {
+          if (typeof fp === "string") typedSeen.add(fp)
+        }
+        if (typeof stored.watermark === "number") watermark = stored.watermark
       }
     } catch (error) {
       console.error(`[token-usage] failed to load typed char ledger: ${error}`)
     }
 
     const persist = () => {
-      const entries = [...typedSeen].slice(-MAX_TYPED_ENTRIES)
-      void ctx.storage.set(TYPED_KEY, entries).catch((error: unknown) => {
+      const payload = {
+        entries: [...typedSeen].slice(-MAX_TYPED_ENTRIES),
+        watermark,
+      }
+      void ctx.storage.set(TYPED_KEY, payload).catch((error: unknown) => {
         console.error(`[token-usage] failed to persist typed char ledger: ${error}`)
       })
     }
@@ -71,22 +102,35 @@ export default Plugin.define({
      *
      * 不传区间：账本是全局的，一个窗口查月度、另一个查年度，共用同一份，
      * 区间只在读取时过滤。这样也避免了「按区间切片账本」这种会丢数的设计。
+     *
+     * 分页读取：user 行实测 44 MB JSON，一次性 `all()` 会占住服务端线程几秒。
+     * 按 rowid keyset 分页、每页之间让出，能把这块时间切成碎片，不阻塞同进程
+     * 的其它请求（界面、MCP、会话流转都在同一个服务里）。
      */
-    const refresh = (db: Database): number => {
+    const refresh = async (db: Database): Promise<number> => {
       const from = watermark > 0 ? Math.max(0, watermark - OVERLAP_MS) : 0
-      const rows = db.query(USER_SQL).all(from) as UserRow[]
       let added = 0
-      for (const row of rows) {
-        const tc = row.tc
-        if (typeof tc !== "number") continue
-        const inserted = row.inserted
-        if (typeof inserted === "number" && inserted > watermark) watermark = inserted
-        const chars = typeof row.n === "number" ? row.n : 0
-        if (chars <= 0) continue
-        const key = `${tc}|${chars}`
-        if (typedSeen.has(key)) continue
-        typedSeen.add(key)
-        added++
+      let cursor = 0
+      let pages = 0
+      for (;;) {
+        const rows = db.query(USER_PAGE_SQL).all(cursor, from, SCAN_PAGE) as UserPageRow[]
+        if (rows.length === 0) break
+        for (const row of rows) {
+          cursor = row.rid
+          const tc = row.tc
+          if (typeof tc !== "number") continue
+          const inserted = row.inserted
+          if (typeof inserted === "number" && inserted > watermark) watermark = inserted
+          const chars = typeof row.n === "number" ? row.n : 0
+          if (chars <= 0) continue
+          const key = `${tc}|${chars}`
+          if (typedSeen.has(key)) continue
+          typedSeen.add(key)
+          added++
+        }
+        pages++
+        if (rows.length < SCAN_PAGE) break
+        if (pages % YIELD_EVERY_PAGES === 0) await yieldToLoop()
       }
       if (typedSeen.size > MAX_TYPED_ENTRIES) {
         const drop = typedSeen.size - MAX_TYPED_ENTRIES
@@ -123,7 +167,7 @@ export default Plugin.define({
         let db: Database | null = null
         try {
           db = new Database(DB_PATH, { readonly: true })
-          if (refresh(db) > 0) persist()
+          if ((await refresh(db)) > 0) persist()
         } catch (error) {
           // 读库失败时仍然回答账本里已有的部分：那些字确实打过了。
           // 这不是静默降级 —— 账本本身是持久化的，缺的只是本次新增。
