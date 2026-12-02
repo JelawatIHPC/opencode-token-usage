@@ -199,6 +199,10 @@
 }
 .mt-status-name {
   min-width: 0;
+  /* 行高必须比 1 大：overflow: hidden 是为省略号服务的，会把内容盒外的
+     部分一并切掉，而 line-height: 1 的行盒比字体升部+降部还矮，p/g/y 的
+     下伸部分会被削平。1.4 只影响行盒，外层 28px 居中后仍有余量。 */
+  line-height: 1.4;
   overflow: hidden;
   font-weight: 600;
   text-overflow: ellipsis;
