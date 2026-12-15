@@ -52,6 +52,13 @@ const STATE_KEY = "state"
 /** 快照格式版本。改了指纹算法或字段就必须 +1，否则老数据会被误读。 */
 const STATE_VERSION = 2
 /**
+ * 字符账口径版本，独立于 `STATE_VERSION`。
+ *
+ * v2 起只统计根会话。单独一个版本号是为了让旧快照只对字符账做一次扣减，
+ * 不必把 token 聚合一起重建 —— 重建会丢掉「已删会话仍计数」的历史。
+ */
+const TYPED_VERSION = 2
+/**
  * 分块读取的页大小。实测 rowid keyset 分页与一次性全拉几乎等速
  * （1407 ms vs 1395 ms），单页中最慢 39 ms、中位 15 ms —— 这个粒度才谈得上
  * “让出”，否则一次 20 秒的同步查询根本没有插针的机会。
@@ -182,6 +189,8 @@ type DaySnapshot = {
  */
 type StateSnapshot = {
   version: number
+  /** 字符账口径版本；缺失视为 v1（混入了子代理会话） */
+  typedVersion?: number
   watermark: number
   byDay: Array<DaySnapshot>
   recentFps: string[]
@@ -241,6 +250,8 @@ let lastError: string | undefined
 let indexing = false
 /** 已消费到的最大 time_created，只增不减，落地保存 */
 let watermark = 0
+/** 旧快照的字符账混入了子代理行，下次读库时扣掉；扣完落盘，不再触发 */
+let typedNeedsMigration = false
 const OVERLAP_MS = 300_000
 
 /**
@@ -370,6 +381,7 @@ function exportSnapshot(): StateSnapshot {
   }
   return {
     version: STATE_VERSION,
+    typedVersion: TYPED_VERSION,
     watermark,
     byDay: days,
     recentFps: [...recentFps].slice(-MAX_RECENT_FPS),
@@ -402,15 +414,30 @@ const PAGE_SQL = `SELECT
           ORDER BY rowid
           LIMIT ?`
 
+/**
+ * 只统计根会话：`session_v2.parent_id` 非空的是子代理会话，里面的 user 行是
+ * 主代理派活时写的任务描述，不是用户打的字。
+ */
 const USER_PAGE_SQL = `SELECT
-            rowid AS rid,
-            json_extract(data,'$.time.created') AS tc,
-            IFNULL(length(json_extract(data,'$.text')),0) AS n,
-            time_created AS inserted
-          FROM session_message
-          WHERE type='user' AND rowid > ? AND time_created >= ?
-          ORDER BY rowid
+            m.rowid AS rid,
+            json_extract(m.data,'$.time.created') AS tc,
+            IFNULL(length(json_extract(m.data,'$.text')),0) AS n,
+            m.time_created AS inserted
+          FROM session_message m
+          JOIN session_v2 s ON s.id = m.session_id
+          WHERE m.type='user'
+            AND IFNULL(s.parent_id,'') = ''
+            AND m.rowid > ? AND m.time_created >= ?
+          ORDER BY m.rowid
           LIMIT ?`
+
+/** 一次性对账用：子代理会话的 user 行。与 token 侧无关，只影响字符账。 */
+const CHILD_TYPED_SQL = `SELECT
+            json_extract(m.data,'$.time.created') AS tc,
+            IFNULL(length(json_extract(m.data,'$.text')),0) AS n
+          FROM session_message m
+          JOIN session_v2 s ON s.id = m.session_id
+          WHERE m.type='user' AND s.parent_id IS NOT NULL AND s.parent_id <> ''`
 
 type PageRow = ScanRow & { rid: number }
 type UserPageRow = UserRow & { rid: number }
@@ -562,6 +589,37 @@ function trimRecentTypedFps(): void {
 }
 
 /**
+ * 一次性对账：从旧快照的字符账里扣掉子代理会话的行。
+ *
+ * 旧快照的 `byDay[].typedChars` 是按天累加值，分辨不出单条归属，只能读库把
+ * 子代理 user 行按天汇总后减回去。子代理会话已删除的那部分无从追溯，留在
+ * 账里（占比极小）。
+ */
+async function migrateTypedChars(db: Database): Promise<void> {
+  const rows = db.query(CHILD_TYPED_SQL).all() as Array<{ tc: unknown; n: unknown }>
+  const perDay = new Map<string, number>()
+  for (const row of rows) {
+    const tc = row.tc
+    const chars = row.n
+    if (typeof tc !== "number" || typeof chars !== "number" || chars <= 0) continue
+    const day = dayKey(tc)
+    perDay.set(day, (perDay.get(day) ?? 0) + chars)
+  }
+  let removed = 0
+  for (const [day, chars] of perDay) {
+    const totals = byDay.get(day)
+    if (!totals) continue
+    const cut = Math.min(totals.typedChars, chars)
+    totals.typedChars -= cut
+    removed += cut
+  }
+  typedNeedsMigration = false
+  if (removed > 0) {
+    console.info(`[token-usage] removed ${removed} subagent chars from typed char totals`)
+  }
+}
+
+/**
  * 一次扫描：读增量行、累加、推进水位线、落盘。
  *
  * 首次调用（`watermark === 0` 且没有快照）才是全量；之后只扫水位线往前
@@ -571,6 +629,7 @@ async function runScan(): Promise<void> {
   let db: Database | null = null
   try {
     db = new Database(DB_PATH, { readonly: true })
+    if (typedNeedsMigration) await migrateTypedChars(db)
     const from = watermark > 0 ? Math.max(0, watermark - OVERLAP_MS) : 0
     const maxAssistant = await scanAssistant(db, from)
     const maxUser = await scanUserChars(db, from)
@@ -986,6 +1045,7 @@ export default Plugin.define({
     const [stateSnapshot, updateState] = context.storage.store<StateSnapshot>(STATE_KEY, {
       initial: {
         version: STATE_VERSION,
+        typedVersion: TYPED_VERSION,
         watermark: 0,
         byDay: [],
         recentFps: [],
@@ -997,6 +1057,8 @@ export default Plugin.define({
       watermark = stateSnapshot.watermark
       for (const fp of stateSnapshot.recentFps ?? []) recentFps.add(fp)
       for (const fp of stateSnapshot.recentTypedFps ?? []) recentTypedFps.add(fp)
+      // 旧快照的字符账含子代理会话的行，扫描前会做一次按天扣减。
+      typedNeedsMigration = stateSnapshot.typedVersion !== TYPED_VERSION
     } else if (stateSnapshot.version !== STATE_VERSION) {
       // 版本不匹配（改了指纹算法或字段）：宁可全量重建一次，也不能误读。
       // watermark 保持 0，下一次扫描就是全量，分页让出保证界面不卡。
@@ -1009,6 +1071,7 @@ export default Plugin.define({
       const snap = exportSnapshot()
       void updateState((draft) => {
         draft.version = snap.version
+        draft.typedVersion = snap.typedVersion
         draft.watermark = snap.watermark
         draft.byDay = snap.byDay
         draft.recentFps = snap.recentFps
