@@ -68,9 +68,18 @@ var RANGE_ORDER = ["monthly", "weekly", "daily", "collapsed", "yearly"];
 function emptySnapshot(label) {
   return { label, totals: { input: 0, output: 0, cached: 0, cost: 0, typedChars: 0 }, models: [] };
 }
-var INT_FORMATTER = new Intl.NumberFormat("en-US");
 function formatInt(value) {
-  return INT_FORMATTER.format(Math.max(0, Math.round(value)));
+  const rounded = Math.round(value);
+  if (!Number.isFinite(rounded) || rounded <= 0)
+    return "0";
+  const digits = String(rounded);
+  let out = "";
+  for (let i = 0;i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 === 0)
+      out += ",";
+    out += digits[i];
+  }
+  return out;
 }
 function formatMoney(value) {
   return `$${Math.max(0, value).toFixed(2)}`;

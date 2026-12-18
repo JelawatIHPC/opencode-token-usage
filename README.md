@@ -15,7 +15,7 @@ OpenCode 令牌用量面板：终端侧边栏 + 桌面标题栏胶囊、窗口�
 通过 Git 安装并 pin 到 tag：
 
 ```bash
-opencode plugin add 'github:JelawatIHPC/opencode-token-usage#0.2.0'
+opencode plugin add 'github:JelawatIHPC/opencode-token-usage#0.2.1'
 ```
 
 或直接写入 `opencode.jsonc`（GUI 部分从全局配置加载）：

@@ -13,6 +13,7 @@ const core = require("./core")
 
 const PANEL_ID = "usage"
 const DIALOG_ID = "usage"
+const PANEL_WIDTH = 360
 const PERIOD_STORE = "period"
 const NAMES_STORE = "names"
 const MAX_MODEL_ROWS = 7
@@ -34,14 +35,6 @@ function modeOf(value) {
 
 function totalOf(totals) {
   return totals.input + totals.output + totals.cached
-}
-
-function timezone() {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"
-  } catch {
-    return "UTC"
-  }
 }
 
 /** `SessionStats.Info` -> the snapshot shape `core` formats. */
@@ -134,9 +127,12 @@ module.exports = plugin.defineWindow((ctx) => {
     loading = true
     tick.Fire()
 
+    // The server aggregates in its own configured timezone; the window runs on
+    // the same machine, so the period boundaries `core.periodStart` computes
+    // locally line up without sending an IANA name. The sandbox has no `Intl`,
+    // so there is no way to read one here anyway.
     const path =
-      `/api/experimental/session/stats?from=${start}&to=${to}` +
-      `&timezone=${Server.EncodeUri(timezone())}&tools=none`
+      `/api/experimental/session/stats?from=${start}&to=${to}&tools=none`
     let stats
     try {
       const res = await Server.RequestAsync("GET", path)
@@ -159,7 +155,11 @@ module.exports = plugin.defineWindow((ctx) => {
     let typedChars = 0
     try {
       const routed = Sessions.Routed()
-      const directory = routed ? routed.directory : Composer.Directory()
+      const directory = routed
+        ? routed.directory
+        : Composer.Active()
+          ? Composer.Directory()
+          : undefined
       const res = await Server.RpcAsync(
         "opencode-token-usage.usage",
         "userChars",
@@ -211,10 +211,10 @@ module.exports = plugin.defineWindow((ctx) => {
   const version = () => `${period.Get()}|${tick.Version()}|${nameStore.Version()}`
 
   const metrics = (totals) =>
-    ui.row({ w: "full", gap: 10, wrap: true },
+    ui.row({ w: "full", cols: 2, gap: 10 },
       core.metricLines(totals).map((row) =>
         ui.col(
-          { key: row.label, gap: 2, minW: 96 },
+          { key: row.label, gap: 2, minW: 0 },
           [
             ui.text(row.value, {
               size: 17,
@@ -233,6 +233,7 @@ module.exports = plugin.defineWindow((ctx) => {
     const name = core.resolveModelLabel(row.modelID, names)
     const nameColor = ui.hex(core.colorForModel(row.modelID))
     const tagColor = ui.hex(core.colorForModel(row.modelID, core.MODEL_TAG_L))
+    const tagFill = ui.hex(`${core.colorForModel(row.modelID, core.MODEL_TAG_L)}1F`)
     const tags = core.modelTags(row.modelID, row.providers)
     return ui.col(
       { key: row.modelID, w: "full", gap: 3 },
@@ -248,14 +249,22 @@ module.exports = plugin.defineWindow((ctx) => {
           { w: "full", align: "center", justify: "between", gap: 8 },
           [
             ui.row(
-              { gap: 6, shrink: true },
+              { gap: 4, shrink: true, wrap: true },
               tags.map((tag, index) =>
-                ui.text(tag, {
-                  key: `${row.modelID}:tag:${index}`,
-                  size: 11,
-                  color: tagColor,
-                  noWrap: true,
-                }),
+                // Provider capsules, as the old panel drew them: the model's
+                // tag color, a matching hairline and a 12% tint of the same.
+                ui.row(
+                  {
+                    key: `${row.modelID}:tag:${index}`,
+                    radius: 999,
+                    border: tagColor,
+                    fill: tagFill,
+                    px: 6,
+                    py: 1,
+                    align: "center",
+                  },
+                  [ui.text(tag, { size: 10, color: tagColor, noWrap: true })],
+                ),
               ),
             ),
             ui.row({ gap: 10 }, [
@@ -438,15 +447,24 @@ module.exports = plugin.defineWindow((ctx) => {
       }
     },
     run: () => {
-      if (Sessions.Routed()) Layout.TogglePanel(PANEL_ID)
-      else Dialog.Open(DIALOG_ID)
+      if (!Sessions.Routed()) {
+        Dialog.Open(DIALOG_ID)
+        return
+      }
+      // Open explicitly in the side region: the saved region width can be
+      // wider than the panel asked for, and a plain toggle would reuse it.
+      if (Layout.PanelState(PANEL_ID) === "visible") Layout.ClosePanel(PANEL_ID)
+      else {
+        Layout.OpenPanel(PANEL_ID, { pane: "side", mode: "select" })
+        Layout.ResizeSide(PANEL_WIDTH)
+      }
     },
   })
 
   ctx.AddPanel({
     id: PANEL_ID,
     title: "Token usage",
-    width: 360,
+    width: PANEL_WIDTH,
     render: usageView,
   })
 

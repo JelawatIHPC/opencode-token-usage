@@ -1,6 +1,6 @@
 {
   "name": "opencode-token-usage",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Token usage for OpenCode: a TUI sidebar, plus a Desktop titlebar pill, window status bar and usage panel.",
   "type": "module",
   "exports": {

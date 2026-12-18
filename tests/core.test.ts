@@ -3,9 +3,20 @@ import {
   decodeModelNames,
   encodeModelNames,
   fallbackModelLabel,
+  formatInt,
   mergeModelNames,
   resolveModelLabel,
 } from "../src/core"
+
+describe("formatInt", () => {
+  test("groups thousands without Intl, which the GUI sandbox lacks", () => {
+    expect(formatInt(0)).toBe("0")
+    expect(formatInt(999)).toBe("999")
+    expect(formatInt(1000)).toBe("1,000")
+    expect(formatInt(1234567)).toBe("1,234,567")
+    expect(formatInt(-5)).toBe("0")
+  })
+})
 
 describe("fallbackModelLabel", () => {
   test("derives a label from the id tail only", () => {

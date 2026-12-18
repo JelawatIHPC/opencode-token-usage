@@ -47,10 +47,20 @@ export function emptySnapshot(label: string): UsageSnapshot {
   return { label, totals: { input: 0, output: 0, cached: 0, cost: 0, typedChars: 0 }, models: [] }
 }
 
-const INT_FORMATTER = new Intl.NumberFormat("en-US")
-
+/**
+ * 千分位分组。手写而不是用 `Intl.NumberFormat`：GUI 的 Psychoscript 沙箱没有
+ * `Intl`，模块顶层构造格式化器会在加载时抛 `ReferenceError`，整个 GUI 半都不注册。
+ */
 export function formatInt(value: number): string {
-  return INT_FORMATTER.format(Math.max(0, Math.round(value)))
+  const rounded = Math.round(value)
+  if (!Number.isFinite(rounded) || rounded <= 0) return "0"
+  const digits = String(rounded)
+  let out = ""
+  for (let i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 === 0) out += ","
+    out += digits[i]
+  }
+  return out
 }
 
 export function formatMoney(value: number): string {

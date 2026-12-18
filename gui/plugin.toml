@@ -1,7 +1,7 @@
 #:schema ../node_modules/@opencode/plugin/gui-experimental/plugin.schema.json
 id = "opencode-token-usage"
 name = "Token Usage"
-version = "0.2.0"
+version = "0.2.1"
 contract = "1.21"
 description = "Token usage panel, titlebar pill and window status bar."
 capabilities = ["server-write"]

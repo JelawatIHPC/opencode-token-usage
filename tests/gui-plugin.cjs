@@ -126,6 +126,18 @@ const ctx = {
     }
     if (name === "Layout") {
       return {
+        PanelState() {
+          return "closed"
+        },
+        OpenPanel(id, options) {
+          calls.push({ kind: "open", id, options })
+        },
+        ClosePanel(id) {
+          calls.push({ kind: "close", id })
+        },
+        ResizeSide(width) {
+          calls.push({ kind: "resize", width })
+        },
         TogglePanel(id) {
           calls.push({ kind: "toggle", id })
         },
@@ -142,7 +154,7 @@ const ctx = {
       return { Routed: () => routed }
     }
     if (name === "Composer") {
-      return { Directory: () => "C:/workspace" }
+      return { Active: () => true, Directory: () => "C:/workspace" }
     }
     throw new Error(`unexpected service ${name}`)
   },
@@ -217,6 +229,8 @@ async function main() {
   assert.match(shown.label, /12\.50/, "titlebar shows cost")
 
   assert.ok(calls.some((c) => c.kind === "stats" && c.path.includes("/api/experimental/session/stats")), "stats fetched")
+  const statsCall = calls.find((c) => c.kind === "stats")
+  assert.ok(statsCall && !statsCall.path.includes("timezone="), "no IANA timezone: the sandbox has no Intl")
   const rpc = calls.find((c) => c.kind === "rpc")
   assert.ok(rpc, "user chars requested over RPC")
   assert.ok(rpc.input.from != null && rpc.input.to != null)
@@ -231,12 +245,14 @@ async function main() {
   assert.match(statusText[0], /^Monthly · /)
   assert.ok(statusText.includes("DeepSeek V4.1 Flash Eco"), "top model in the status bar")
 
-  // No routed session: the pill opens the dialog. In a session: the panel.
+  // No routed session: the pill opens the dialog. In a session: the side
+  // panel, forced to its own width rather than the region's saved width.
   item.run()
   assert.deepEqual(calls.at(-1), { kind: "dialog", id: "usage" })
   routed = { id: "ses_x" }
   item.run()
-  assert.deepEqual(calls.at(-1), { kind: "toggle", id: "usage" })
+  assert.deepEqual(calls.at(-2), { kind: "open", id: "usage", options: { pane: "side", mode: "select" } })
+  assert.deepEqual(calls.at(-1), { kind: "resize", width: 360 })
 
   console.log("GUI PLUGIN OK")
 }

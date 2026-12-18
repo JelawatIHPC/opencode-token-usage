@@ -53,6 +53,10 @@ The window process cannot read the database, so typed-character accounting lives
 in `src/index.ts` and is exposed over RPC. That metric is additive: an RPC
 failure leaves it at zero instead of failing the whole panel.
 
+The Psychoscript sandbox does not provide `Intl`. Keep `src/core.ts` free of it:
+the number helpers group digits by hand, and the GUI asks the stats endpoint
+without a `timezone` name (the server aggregates in its own configured zone).
+
 ## Verifying the GUI
 
 `bun run test:gui` compiles `gui/init.js` in a stub module registry, calls
