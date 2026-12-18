@@ -6,7 +6,7 @@ OpenCode 令牌用量面板：终端侧边栏 + 桌面标题栏胶囊、窗口�
 
 ## 环境要求
 
-- OpenCode 2.x（在 2.2.6 上验证）
+- OpenCode 2.6.x（在 2.6.3 上验证）；Desktop 的 GUI 部分依赖 Psychoscript `plugin.toml` 清单
 - Git（Git 直装需要）
 - 运行时依赖由 OpenCode 安装插件时自动拉取，无需单独构建
 
@@ -15,7 +15,7 @@ OpenCode 令牌用量面板：终端侧边栏 + 桌面标题栏胶囊、窗口�
 通过 Git 安装并 pin 到 tag：
 
 ```bash
-opencode plugin add 'github:JelawatIHPC/opencode-token-usage#0.1.0'
+opencode plugin add 'github:JelawatIHPC/opencode-token-usage#0.2.0'
 ```
 
 或直接写入 `opencode.jsonc`（GUI 部分从全局配置加载）：
@@ -24,7 +24,7 @@ opencode plugin add 'github:JelawatIHPC/opencode-token-usage#0.1.0'
 {
   "$schema": "https://opencode.ai/config.json",
   "plugins": [
-    "opencode-token-usage@git+https://github.com/JelawatIHPC/opencode-token-usage.git#0.1.0"
+    "opencode-token-usage@git+https://github.com/JelawatIHPC/opencode-token-usage.git#0.2.0"
   ]
 }
 ```
@@ -71,7 +71,7 @@ opencode plugin remove opencode-token-usage
 - **窗口底栏**：右侧对齐，依次是 `周期 | 总量·花费 | Top1 模型 · tokens·花费`，模型名与数字按模型色染色（数字暗一档）。
 - **审查栏面板**：与 TUI 相同的指标网格和 Top 模型列表，供应商标签显示为独立药丸；顶部 `Period` 下拉切换年/月/周/天，标题栏与底栏同步跟随。
 
-桌面侧的周期保存在窗口 `localStorage`，与 TUI 的相对独立。
+桌面侧的周期保存在 GUI 插件存储（`period`），同一窗口内的标题栏、底栏与面板共享，跨窗口同步；与 TUI 的周期相对独立。数据每 60 秒刷新一次，并在 `session.usage.updated`、`session.idle` 事件上立即刷新。
 
 ### 启动扫描
 
@@ -90,14 +90,9 @@ TUI 的用量来自本地数据库。`session_message` 里的 `data` 字段内�
 
 首次安装（没有快照）仍需要一次全量，但同样是分页让出的，界面不会卡死。
 
-### 慢周期的缓存
+### 缓存
 
-`experimental.session.stats` 的耗时随范围增长（实测：年约 790 ms，月约 170 ms，周/日只有几毫秒）。因此桌面侧只对**年和月**做 stale-while-revalidate：
-
-- 切换周期时若命中缓存，立刻用缓存数字填满面板和底栏，同时后台发请求；
-- 新结果返回后无缝替换；
-- 缓存按 `周期 + 周期标签` 存窗口 `localStorage`，**不设过期时间**：跨年、跨月后标签变了自然就 miss，命中时数据一定会立刻被后台刷新替换；只按条数裁剪（最多 8 条）。
-- 周/日不进缓存，每次直接请求。
+桌面侧不再缓存周期数据：切换周期后立即请求，旧周期的数字先清空，避免新标题下显示旧数值。只有周期选择（`period`）与模型显示名（`names`）落在 GUI 插件存储里，跨重启有效。
 
 ## 统计口径
 
@@ -125,37 +120,40 @@ TUI 读本地库并把账本存进 TUI 的插件存储；Desktop 窗口进程没
 
 模型**显示名**来自模型目录（`GET /api/model`），不是从 id 反推。数据库里只记录 `{ id, providerID }`，从 `gpt-6.2-astra` 推导只能得到 `Gpt 6.2 Astra`，配置里写的 `GPT-6.2 Astra` 大小写和连字符都会丢。目录里查不到的历史模型才退回 id 推导。
 
-名字缓存**只增不减**并落地保存：TUI 存插件 storage，Desktop 存窗口 `localStorage`，两端用同一套编解码（最多 2000 条，超出丢最老的）。所以**删掉配置里的模型定义、或模型下架，面板仍显示上次确认过的名字**；只有从头就没见过名字的 id 才退回推导。
+名字缓存**只增不减**并落地保存：TUI 存插件 storage，Desktop 存 GUI 插件存储（`names`），两端用同一套编解码（最多 2000 条，超出丢最老的）。所以**删掉配置里的模型定义、或模型下架，面板仍显示上次确认过的名字**；只有从头就没见过名字的 id 才退回推导。
 
 ## 开发
 
 仓库根目录就是插件包根目录：
 
 ```
-src/index.ts        Server part（插件身份 + GUI 的数据 RPC）
+src/index.ts        Server part（插件身份 + 用户字符 RPC）
 src/rpc.ts          RPC 契约：GUI 需要的用户字符统计
 src/tui.tsx         TUI part
-src/gui.tsx         GUI part 源码
 src/core.ts         TUI/GUI 共用的纯逻辑
-dist/               GUI 构建产物（已提交，Git 安装需要）
-tests/              构建产物的冒烟检查
+gui/plugin.toml     Desktop GUI 清单（contract、capabilities、Store）
+gui/init.js         Desktop GUI 实现（标题栏、面板、底栏、dialog）
+gui/core.js         由 src/core.ts 生成的 CommonJS（已提交）
+tests/              纯逻辑测试与 GUI 冒烟检查
 ```
 
 ```bash
-npm install
-npm run typecheck   # TUI + GUI 两套 tsconfig
-npm run build:gui   # 重新生成 dist/gui-experimental.cjs
-npm run test:bundle # 不启动 OpenCode，检查 bundle 注册项
+bun install
+bun run typecheck   # TUI 与 GUI 两套 tsconfig
+bun run build:core  # src/core.ts -> gui/core.js
+bun test            # 纯逻辑测试
+bun run test:gui    # 不启动 OpenCode，检查 GUI 注册项与渲染
 ```
 
-GUI 部分必须先构建再提交：`dist/` 不能加入 `.gitignore`，否则 Git 安装包会缺少 `./gui-experimental`。
+`gui/core.js` 必须先构建再提交：Git 安装的包不能现场构建，Desktop 直接读这份 CommonJS。GUI 的其他文件由宿主直接加载，改完 `gui/init.js` 后重载插件即可生效。
 
-改完 `src/gui.tsx` 后，运行中的 Desktop 会监听 `dist/gui-experimental.cjs` 并热重载。
+插件在宿主里的 GUI 目标由 `package.json` 的 `./gui-experimental` 导出指向 `gui/plugin.toml`，宿主据此发现标题栏、面板、底栏与 dialog。
 
 ## 兼容性
 
 | OpenCode | Plugin |
 |---|---|
+| 2.6.x | 0.2.x |
 | 2.2.x | 0.1.x |
 
 ## License

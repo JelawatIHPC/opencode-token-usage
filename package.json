@@ -1,29 +1,28 @@
 {
   "name": "opencode-token-usage",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Token usage for OpenCode: a TUI sidebar, plus a Desktop titlebar pill, window status bar and usage panel.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
     "./tui": "./src/tui.tsx",
-    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./gui-experimental": "./gui/plugin.toml",
     "./rpc": "./src/rpc.ts"
   },
   "files": [
     "src",
-    "dist",
+    "gui",
     "README.md",
     "LICENSE"
   ],
   "scripts": {
-    "build:gui": "vite build",
-    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.gui.json",
+    "build:core": "bun build src/core.ts --format cjs --outfile gui/core.js",
+    "typecheck": "tsc -p tsconfig.json && tsc -p gui/tsconfig.json",
     "test": "bun test tests/core.test.ts",
-    "test:bundle": "node tests/gui-bundle.cjs",
-    "test:names": "node tests/gui-names.cjs"
+    "test:gui": "node tests/gui-plugin.cjs"
   },
   "dependencies": {
-    "@opencode/plugin": "^2.2.6"
+    "@opencode/plugin": "^2.6.3"
   },
   "peerDependencies": {
     "@opentui/core": ">=0.8.1",
@@ -34,11 +33,8 @@
     "@opentui/core": "^0.8.1",
     "@opentui/solid": "^0.8.1",
     "@types/bun": "^1.4.4",
-    "happy-dom": "^21.0.4",
     "solid-js": "^1.9.18",
-    "typescript": "^5.9.3",
-    "vite": "^7.3.7",
-    "vite-plugin-solid": "^2.11.10"
+    "typescript": "^5.9.3"
   },
   "keywords": [
     "opencode",

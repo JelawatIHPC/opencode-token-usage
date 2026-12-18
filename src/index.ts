@@ -70,6 +70,9 @@ const yieldToLoop = (): Promise<void> => new Promise<void>((resolve) => setTimeo
 /**
  * 服务端入口：GUI 的数据接口。
  *
+ * GUI 侧通过 `Server.RpcAsync` 调这里，返回体包在 `{ output }` 里，调用要带
+ * 工作区目录。
+ *
  * GUI 窗口进程没有 `bun:sqlite`，读库只能留在这里。
  *
  * 用户字符账本**落地保存**，与 TUI 的 `retired` 同一语义：会话被删了，里面
